@@ -3,6 +3,10 @@
 #include "pci.h"
 #include "rtl8139.h"
 #include "net.h"
+#include "font32.h"
+
+#define FONT_W 16
+#define FONT_H 32
 
 // MULTIBOOT 2 GRAPHICS??
 #define MULTIBOOT2_BOOTLOADER_MAGIC  0x36D76289
@@ -100,12 +104,7 @@ void str_copy(char* dest, const char* src, size_t max_len) {
 }
 
 // SCREEN OUTPUT
-static const uint32_t vga_palette[16] = {
-    0x00000000, 0x000000AA, 0x0000AA00, 0x0000AAAA,
-    0x00AA0000, 0x00AA00AA, 0x00AA5500, 0x00AAAAAA,
-    0x00555555, 0x005555FF, 0x0055FF55, 0x0055FFFF,
-    0x00FF5555, 0x00FF55FF, 0x00FFFF55, 0x00FFFFFF
-};
+
 
 static const uint8_t font8x8[128][8] = {
     [0x20] = {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00}, // ' '
@@ -219,12 +218,13 @@ void init_mb2_fb(uint32_t addr) {
             fb_height = fb->framebuffer_height;
             fb_bpp    = fb->framebuffer_bpp;
 
-            term_cols = fb_width / 8;
-            term_rows = fb_height / 8;
+            term_cols = fb_width / FONT_W;
+            term_rows = fb_height / FONT_H;
             break;
         }
     }
 }
+
 
 
 void putPixel(uint32_t x, uint32_t y, uint32_t color) {
@@ -240,21 +240,32 @@ void putPixel(uint32_t x, uint32_t y, uint32_t color) {
     }
 }
 
+
+
+
+
 void drawCharAt(char c, uint64_t color, size_t col, size_t row) {
     uint32_t bg = (uint32_t)(color >> 24) & 0xFFFFFF;
     uint32_t fg = (uint32_t)(color & 0xFFFFFF);
-    const uint8_t* glyph = font8x8[(uint8_t)c & 0x7F];
 
-    uint32_t start_x = col * 8;
-    uint32_t start_y = row * 8;
+    // PSF2 header is 32 bytes; each 16x32 glyph is 64 bytes (2 bytes per row)
+    uint32_t header_size = *(uint32_t*)&font32_psf[8];
+    uint32_t bytes_per_glyph = *(uint32_t*)&font32_psf[20];
+    const uint8_t* glyph = &font32_psf[header_size + ((uint8_t)c * bytes_per_glyph)];
 
-    for (size_t y = 0; y < 8; y++) {
-        for (size_t x = 0; x < 8; x++) {
-            uint32_t pixel = (glyph[y] & (1 << x)) ? fg : bg;
+    uint32_t start_x = col * FONT_W;
+    uint32_t start_y = row * FONT_H;
+
+    for (size_t y = 0; y < FONT_H; y++) {
+        // Combine the 2 bytes for this 16-pixel-wide row
+        uint16_t row_bits = (glyph[y * 2] << 8) | glyph[y * 2 + 1];
+        for (size_t x = 0; x < FONT_W; x++) {
+            uint32_t pixel = (row_bits & (0x8000 >> x)) ? fg : bg;
             putPixel(start_x + x, start_y + y, pixel);
         }
     }
 }
+
 
 void disableCursor(void) {}
 
@@ -272,21 +283,22 @@ void clearScreen(void) {
 
 void scrollSreen(void) {
     uint32_t row_bytes = fb_width * (fb_bpp / 8);
-    for (uint32_t y = 8; y < fb_height; y++) {
-        uint8_t* dst = fb_addr + (y - 8) * fb_pitch;
+    for (uint32_t y = FONT_H; y < fb_height; y++) {
+        uint8_t* dst = fb_addr + (y - FONT_H) * fb_pitch;
         uint8_t* src = fb_addr + y * fb_pitch;
         for (uint32_t i = 0; i < row_bytes; i++) {
             dst[i] = src[i];
         }
     }
     uint32_t bg = (uint32_t)(terminal_color >> 24) & 0xFFFFFF;
-    for (uint32_t y = fb_height - 8; y < fb_height; y++) {
+    for (uint32_t y = fb_height - FONT_H; y < fb_height; y++) {
         for (uint32_t x = 0; x < fb_width; x++) {
             putPixel(x, y, bg);
         }
     }
     cursor_row = term_rows - 1;
 }
+
 
 void putChar(char character) {
     if (character == '\n') {
@@ -344,13 +356,25 @@ const char scancodeUpper[128] = {
 
 int shiftPressed = 0;
 
+uint8_t usb_keyboard_poll(void) {
+    return 0; // Placeholder until we connect your PCI xHCI USB driver
+}
+
 uint8_t keyboardPoll(void) {
-    if (!(inb(0x64) & 1)) return 0;
+    // 1. Check USB keyboard first (for MacBook Pro A1502)
+    uint8_t usb_key = usb_keyboard_poll();
+    if (usb_key != 0) return usb_key;
+
+    // 2. Fallback to PS/2 (for QEMU) - exit immediately if no PS/2 chip (0xFF)
+    uint8_t status = inb(0x64);
+    if (status == 0xFF || !(status & 1)) return 0;
 
     uint8_t scancode = inb(0x60);
 
     if (scancode == 0xE0) {
-        while (!(inb(0x64) & 1)) { }
+        int timeout = 10000;
+        while (!(inb(0x64) & 1) && --timeout > 0) { }
+        if (timeout <= 0) return 0;
         uint8_t ext = inb(0x60);
         if (ext == 0x4B) return KEY_LEFT;
         if (ext == 0x4D) return KEY_RIGHT;
@@ -366,6 +390,7 @@ uint8_t keyboardPoll(void) {
     }
     return 0;
 }
+
 //BASIC FILESYSTEM (IN MEMORY)
 #define MAX_NODES 64
 #define MAX_NAME  24
@@ -753,7 +778,7 @@ void kernel_main(uint32_t magic, uint32_t mb2_addr) {
     }
 
 
-    print("Saturn OS PING TEST:\n");
+    print("Saturn OS FONT DONE\n");
     print("Commands: Sudo, Pkg, Mkdir, Rmdir, File, Rmfile, cd, ls, Cp\n\n");
     print_prompt();
 
