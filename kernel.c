@@ -4,43 +4,35 @@
 #include "rtl8139.h"
 #include "net.h"
 
-// VESA GRAPHICS
-typedef struct {
-    uint32_t flags;
-    uint32_t mem_lower;
-    uint32_t mem_upper;
-    uint32_t boot_device;
-    uint32_t cmdline;
-    uint32_t mods_count;
-    uint32_t mods_addr;
-    uint32_t syms[4];
-    uint32_t mmap_length;
-    uint32_t mmap_addr;
-    uint32_t drives_length;
-    uint32_t drives_addr;
-    uint32_t config_table;
-    uint32_t boot_loader_name;
-    uint32_t apm_table;
-    uint32_t vbe_control_info;
-    uint32_t vbe_mode_info;
-    uint16_t vbe_mode;
-    uint16_t vbe_interface_seg;
-    uint16_t vbe_interface_off;
-    uint16_t vbe_interface_len;
+// MULTIBOOT 2 GRAPHICS??
+#define MULTIBOOT2_BOOTLOADER_MAGIC  0x36D76289
+#define MULTIBOOT_TAG_TYPE_END       0
+#define MULTIBOOT_TAG_TYPE_FRAMEBUFFER 8
+
+struct multiboot_tag {
+    uint32_t type;
+    uint32_t size;
+};
+
+struct multiboot_tag_framebuffer {
+    uint32_t type;
+    uint32_t size;
     uint64_t framebuffer_addr;
     uint32_t framebuffer_pitch;
     uint32_t framebuffer_width;
     uint32_t framebuffer_height;
     uint8_t  framebuffer_bpp;
     uint8_t  framebuffer_type;
-} __attribute__((packed)) multiboot_info_t;
+    uint16_t reserved;
+};
 
-#define COLOR_DEFAULT 0x60
-#define COLOR_RED     0x6C
-#define COLOR_DIR     0x6B
-#define COLOR_FILE    0x67
-#define COLOR_EXE     0x6A
-#define COLOR_MISC    0x61
+
+#define COLOR_DEFAULT 0xB58731000000ULL
+#define COLOR_RED     0xB587318B0000ULL   // #b58731 bg, dark red text
+#define COLOR_DIR     0xB58731004D4DULL   // #b58731 bg, deep teal text
+#define COLOR_FILE    0xB58731222222ULL   // #b58731 bg, charcoal text
+#define COLOR_EXE     0xB58731005500ULL   // #b58731 bg, dark green text
+#define COLOR_MISC    0xB58731000080ULL   // #b58731 bg, navy blue text
 
 #define KEY_LEFT      0x80
 #define KEY_RIGHT     0x81
@@ -56,7 +48,7 @@ size_t term_rows = 25;
 
 size_t cursor_row = 0;
 size_t cursor_col = 0;
-uint8_t terminal_color = COLOR_DEFAULT;
+uint64_t terminal_color = COLOR_DEFAULT;
 
 
 // FOR CHANGING COLOR: BACKGROUND, TEXT in "0x??"
@@ -213,16 +205,27 @@ static const uint8_t font8x8[128][8] = {
     [0x7E] = {0x6E,0x3B,0x00,0x00,0x00,0x00,0x00,0x00}  // '~'
 };
 
-void init_vesa(multiboot_info_t* mbi) {
-    fb_addr   = (uint8_t*)(uintptr_t)mbi->framebuffer_addr;
-    fb_pitch  = mbi->framebuffer_pitch;
-    fb_width  = mbi->framebuffer_width;
-    fb_height = mbi->framebuffer_height;
-    fb_bpp    = mbi->framebuffer_bpp;
+void init_mb2_fb(uint32_t addr) {
+    struct multiboot_tag *tag;
+    for (tag = (struct multiboot_tag *)(addr + 8);
+         tag->type != MULTIBOOT_TAG_TYPE_END;
+         tag = (struct multiboot_tag *)((uint8_t *)tag + ((tag->size + 7) & ~7))) {
 
-    term_cols = fb_width / 8;
-    term_rows = fb_height / 8;
+        if (tag->type == MULTIBOOT_TAG_TYPE_FRAMEBUFFER) {
+            struct multiboot_tag_framebuffer *fb = (struct multiboot_tag_framebuffer *)tag;
+            fb_addr   = (uint8_t*)(uintptr_t)fb->framebuffer_addr;
+            fb_pitch  = fb->framebuffer_pitch;
+            fb_width  = fb->framebuffer_width;
+            fb_height = fb->framebuffer_height;
+            fb_bpp    = fb->framebuffer_bpp;
+
+            term_cols = fb_width / 8;
+            term_rows = fb_height / 8;
+            break;
+        }
+    }
 }
+
 
 void putPixel(uint32_t x, uint32_t y, uint32_t color) {
     if (x >= fb_width || y >= fb_height || fb_addr == 0) return;
@@ -237,9 +240,9 @@ void putPixel(uint32_t x, uint32_t y, uint32_t color) {
     }
 }
 
-void drawCharAt(char c, uint8_t color, size_t col, size_t row) {
-    uint32_t fg = vga_palette[color & 0x0F];
-    uint32_t bg = vga_palette[(color >> 4) & 0x0F];
+void drawCharAt(char c, uint64_t color, size_t col, size_t row) {
+    uint32_t bg = (uint32_t)(color >> 24) & 0xFFFFFF;
+    uint32_t fg = (uint32_t)(color & 0xFFFFFF);
     const uint8_t* glyph = font8x8[(uint8_t)c & 0x7F];
 
     uint32_t start_x = col * 8;
@@ -256,7 +259,7 @@ void drawCharAt(char c, uint8_t color, size_t col, size_t row) {
 void disableCursor(void) {}
 
 void clearScreen(void) {
-    uint32_t bg = vga_palette[(terminal_color >> 4) & 0x0F];
+    uint32_t bg = (uint32_t)(terminal_color >> 24) & 0xFFFFFF;
     for (uint32_t y = 0; y < fb_height; y++) {
         for (uint32_t x = 0; x < fb_width; x++) {
             putPixel(x, y, bg);
@@ -265,6 +268,7 @@ void clearScreen(void) {
     cursor_row = 0;
     cursor_col = 0;
 }
+
 
 void scrollSreen(void) {
     uint32_t row_bytes = fb_width * (fb_bpp / 8);
@@ -275,7 +279,7 @@ void scrollSreen(void) {
             dst[i] = src[i];
         }
     }
-    uint32_t bg = vga_palette[(terminal_color >> 4) & 0x0F];
+    uint32_t bg = (uint32_t)(terminal_color >> 24) & 0xFFFFFF;
     for (uint32_t y = fb_height - 8; y < fb_height; y++) {
         for (uint32_t x = 0; x < fb_width; x++) {
             putPixel(x, y, bg);
@@ -313,12 +317,13 @@ void print(const char* str) {
     }
 }
 
-void print_color(const char* str, uint8_t color) {
-    uint8_t old = terminal_color;
+void print_color(const char* str, uint64_t color) {
+    uint64_t old = terminal_color;
     terminal_color = color;
     print(str);
     terminal_color = old;
 }
+
 
 //PS2 KEYBOARD
 const char scancodeLower[128] = {
@@ -722,9 +727,11 @@ void redraw_line(size_t start_row, size_t start_col, const char* buf, size_t len
 
 
 //KERNAL ENTRY POINT
-void kernel_main(uint32_t magic, multiboot_info_t* mbi) {
-    (void)magic;
-    init_vesa(mbi);
+void kernel_main(uint32_t magic, uint32_t mb2_addr) {
+    if (magic == MULTIBOOT2_BOOTLOADER_MAGIC) {
+        init_mb2_fb(mb2_addr);
+    }
+
     disableCursor();
     clearScreen();
     fs_init();
