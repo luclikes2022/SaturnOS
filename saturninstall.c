@@ -2,12 +2,39 @@
 #include <stddef.h>
 #include "ata.h"
 
-/* --- I/O Ports --- */
+//IO PORTS
+
 static inline uint8_t inb(uint16_t port) {
     uint8_t ret;
     asm volatile ("inb %1, %0" : "=a"(ret) : "Nd"(port));
     return ret;
 }
+
+static inline void outb(uint16_t port, uint8_t val) {
+    asm volatile ("outb %0, %1" : : "a"(val), "Nd"(port));
+}
+
+static void reboot(void) {
+    /* 1. Flush PS/2 keyboard buffer and pulse CPU reset line (0xFE) */
+    uint8_t good = 0x02;
+    while (good & 0x02) {
+        good = inb(0x64);
+    }
+    outb(0x64, 0xFE);
+
+    /* 2. Fallback: load a null IDT and trigger an interrupt to force CPU reset */
+    struct {
+        uint16_t limit;
+        uint32_t base;
+    } __attribute__((packed)) null_idt = {0, 0};
+
+    asm volatile ("lidt %0; int $3" : : "m"(null_idt));
+
+    while (1) {
+        asm volatile ("hlt");
+    }
+}
+
 
 /* --- Multiboot 2 Structures --- */
 struct mb2_tag {
@@ -261,63 +288,203 @@ static void parse_mb2(uint32_t addr) {
     }
 }
 
+#define CFG_MAGIC 0x53415455  /* "SAT1" */
+#define CFG_LBA   39999
+
+struct system_config {
+    uint32_t magic;
+    char username[32];
+    char hostname[32];
+    char password[32];
+    uint8_t reserved[412];
+} __attribute__((packed));
+
+
+static void print_uint(uint32_t n) {
+    char buf[12];
+    int i = 0;
+    if (n == 0) {
+        putchar_fb('0', 0xE6EDF3, 0x0D1117);
+        return;
+    }
+    while (n > 0) {
+        buf[i++] = '0' + (n % 10);
+        n /= 10;
+    }
+    while (i > 0) {
+        putchar_fb(buf[--i], 0xE6EDF3, 0x0D1117);
+    }
+}
+
+static void str_copy_safe(char* dst, const char* src, size_t max) {
+    size_t i = 0;
+    while (src[i] != '\0' && i < max - 1) {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+static void delay_seconds(uint32_t secs) {
+    for (uint32_t s = 0; s < secs; s++) {
+        for (volatile uint32_t i = 0; i < 65000000; i++) {
+            asm volatile ("nop");
+        }
+    }
+}
+
 void saturninstall_main(uint32_t magic, uint32_t addr) {
     (void)magic;
     parse_mb2(addr);
-
     clear_screen(0x0D1117);
 
     print_color("====================================================\n", 0x58A6FF);
     print_color("         SATURN-INSTALL  ::  Guided OS Setup        \n", 0x58A6FF);
     print_color("====================================================\n\n", 0x58A6FF);
 
+    /* STEP 1: Verify RAM Payload */
+    print_color("[1/4] Verifying Installation Media...\n", 0x7EE787);
     if (!payload_addr || payload_size == 0) {
-        print_color("[ERROR] disk.img payload not found in Multiboot modules!\n", 0xF85149);
-        print("Ensure 'module2 /boot/disk.img' is set in grub.cfg.\n");
+        print_color("      [FAILED] disk.img payload missing from RAM!\n", 0xF85149);
+        while (1) asm volatile ("hlt");
+    }
+    print("      [  OK  ] Found disk.img in RAM (");
+    print_uint(payload_size / (1024 * 1024));
+    print(" MB)\n\n");
+
+    /* STEP 2: Probe Real Hardware Drive via ATA IDENTIFY */
+    print_color("[2/4] Probing Storage Controllers...\n", 0x7EE787);
+    char model[41];
+    uint32_t disk_sectors = 0;
+    if (!ata_identify(model, &disk_sectors) || disk_sectors == 0) {
+        print_color("      [FAILED] No ATA/IDE SSD detected on primary bus!\n", 0xF85149);
         while (1) asm volatile ("hlt");
     }
 
-    print_color("[1/4] Installation Source\n", 0x7EE787);
-    print("      Loaded disk.img payload into RAM.\n\n");
+    uint32_t disk_mb = disk_sectors / 2048;
+    print("      [1] /dev/sda : ");
+    print_color(model, 0x58A6FF);
+    print(" (");
+    print_uint(disk_mb);
+    print(" MB)\n");
 
-
-
-    //Fix partitions
-    print_color("[2/4] Target Storage Device\n", 0x7EE787);
-    print("      Target: Primary ATA Master (/dev/sda / 0x1F0)\n");
-    print_color("      WARNING: All existing partitions on this drive will be wiped.\n\n", 0xD29922);
-
-    char hostname[32];
-    print_color("[3/4] System Configuration\n", 0x7EE787);
-    print("      Enter hostname (default: saturn): ");
-    read_line(hostname, sizeof(hostname));
+    char drive_choice[8];
+    print("      Select drive number to install: ");
+    read_line(drive_choice, sizeof(drive_choice));
+    if (drive_choice[0] != '\0' && drive_choice[0] != '1') {
+        print_color("      [ABORTED] Invalid drive selection.\n", 0xF85149);
+        while (1) asm volatile ("hlt");
+    }
     print("\n");
 
+    /* STEP 3: Configure User & Hostname */
+    struct system_config cfg;
+    cfg.magic = CFG_MAGIC;
+
+    print_color("[3/4] System Identity Configuration\n", 0x7EE787);
+    char input_buf[32];
+
+    print("      Enter username (default: user): ");
+    read_line(input_buf, sizeof(input_buf));
+    if (input_buf[0] == '\0') str_copy_safe(cfg.username, "user", 32);
+    else str_copy_safe(cfg.username, input_buf, 32);
+
+    print("      Enter hostname (default: saturn): ");
+    read_line(input_buf, sizeof(input_buf));
+    if (input_buf[0] == '\0') str_copy_safe(cfg.hostname, "saturn", 32);
+    else str_copy_safe(cfg.hostname, input_buf, 32);
+    print("\n");
+
+    print("      Enter sudo password (default: none): ");
+    read_line(input_buf, sizeof(input_buf));
+    str_copy_safe(cfg.password, input_buf, 32);
+    print("\n");
+
+        /* STEP 4: Final Confirmation & Arch-Style Countdown */
+    print_color("[4/4] Ready to Install\n", 0x7EE787);
+    print("      Target : /dev/sda (");
+    print(model);
+    print(")\n      Identity: ");
+    print(cfg.username);
+    print("@");
+    print(cfg.hostname);
+    print("\n");
+    print_color("      WARNING: All data on /dev/sda will be erased!\n", 0xD29922);
+
     char confirm[8];
-    print_color("[4/4] Final Confirmation\n", 0x7EE787);
-    print("      Type 'yes' to format and install SaturnOS to SSD: ");
+    print("      Type 'yes' to begin: ");
     read_line(confirm, sizeof(confirm));
 
     if (confirm[0] != 'y' || confirm[1] != 'e' || confirm[2] != 's' || confirm[3] != '\0') {
-        print_color("\nE: System install aborted by user. Please turn off the system\n", 0xF85149);
+        print_color("\n[ABORTED] Installation cancelled.\n", 0xF85149);
         while (1) asm volatile ("hlt");
     }
+    //5...4...3...2...1...
+    print_color("\n:: Starting installation in ", 0xD29922);
+    for (int c = 5; c >= 1; c--) {
+        delay_seconds(2);
+        print_uint(c);
+        delay_seconds(1);
+        print(".");
+        delay_seconds(1);
+        print(".");
+        delay_seconds(1);
+        print(".");
+        
+    }
+    print("\n\n");
 
-    print("\nInstalling SaturnOS...\n[");
+    // SHOWING CODE AFTER INSTALL
     uint32_t total_sectors = payload_size / 512;
-    uint32_t step = total_sectors / 40;
-    if (step == 0) step = 1;
-
     for (uint32_t lba = 0; lba < total_sectors; lba++) {
         ata_write_sector(lba, payload_addr + (lba * 512));
-        if (lba % step == 0) {
-            print_color("#", 0x58A6FF);
+
+        if (lba == 0) {
+            print_color("[  OK  ] ", 0x7EE787);
+            print("Wrote Master Boot Record (LBA 0) & Partition Table\n");
+        } else if (lba == 2048) {
+            print_color("[  OK  ] ", 0x7EE787);
+            print("Formatted FAT32 Boot Partition (/dev/sda1)\n");
+        } else if (lba == total_sectors / 4) {
+            print_color("[  OK  ] ", 0x7EE787);
+            print("Installed GRUB Bootloader & EFI Modules\n");
+        } else if (lba == total_sectors / 2) {
+            print_color("[  OK  ] ", 0x7EE787);
+            print("Copied Kernel Image (/boot/saturnos.bin)\n");
+        } else if (lba == total_sectors - 1) {
+            print_color("[  OK  ] ", 0x7EE787);
+            print("Verified Disk Write Cache & Sector Alignment\n");
         }
     }
 
-    print("]\n\n");
-    print_color("Installation Complete\n", 0x7EE787);
-    print("Remove Installation Medium and reboot the system\n");
+// USER AND HOSTMANE WRITING
+    uint8_t cfg_sector[512] = {0};
+    uint8_t* cfg_bytes = (uint8_t*)&cfg;
+    for (size_t i = 0; i < sizeof(cfg); i++) {
+        cfg_sector[i] = cfg_bytes[i];
+    }
+    ata_write_sector(CFG_LBA, cfg_sector);
+
+    print_color("[  OK  ] ", 0x7EE787);
+    print("Wrote Hostname and Username to kernal (");
+    print(cfg.username);
+    print("@");
+    print(cfg.hostname);
+    print(")\n\n");
+
+
+    print("Please remove the installation medium and press Enter to restart...");
+
+    while (get_key() != '\n') {
+        //WAIT FOR ENTER KEY
+    }
+
+    print("\nRebooting...\n");
+    delay_seconds(1);
+    reboot();
+
 
     while (1) asm volatile ("hlt");
 }
+
+

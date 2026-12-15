@@ -4,9 +4,40 @@
 #include "rtl8139.h"
 #include "net.h"
 #include "font32.h"
-
+#include "ata.h"
 #define FONT_W 16
 #define FONT_H 32
+
+#define CFG_MAGIC 0x53415455  /* Must match CFG_MAGIC in saturninstall.c */
+#define CFG_LBA   39999
+
+struct system_config {
+    uint32_t magic;
+    char username[32];
+    char hostname[32];
+    char password[32];
+    uint8_t reserved[412];
+} __attribute__((packed));
+
+static struct system_config sys_cfg;
+
+static void cfg_copy(char* dst, const char* src, size_t max_len) {
+    size_t i = 0;
+    while (i + 1 < max_len && src[i] != '\0') {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+static void load_system_config(void) {
+    ata_read_sector(CFG_LBA, (uint8_t*)&sys_cfg);
+    if (sys_cfg.magic != CFG_MAGIC || sys_cfg.username[0] == '\0') {
+        cfg_copy(sys_cfg.username, "root", 32);
+        cfg_copy(sys_cfg.hostname, "host", 32);
+        sys_cfg.password[0] = '\0';
+    }
+}
 
 // MULTIBOOT 2 GRAPHICS??
 #define MULTIBOOT2_BOOTLOADER_MAGIC  0x36D76289
@@ -739,13 +770,21 @@ void execute_command(const char* input) {
 
 
 void print_prompt(void) {
-    print("root@host");
-    if (current_dir != 0) {
+    const char* user = (sys_cfg.username[0] != '\0') ? sys_cfg.username : "root";
+    const char* host = (sys_cfg.hostname[0] != '\0') ? sys_cfg.hostname : "host";
+
+    print(user);
+    print("@");
+    print(host);
+    if (current_dir != 0 && fs[current_dir].name[0] != '/') {
         print(":");
         print(fs[current_dir].name);
     }
     print("# ");
 }
+
+
+
 void hide_cursor(const char* line_buffer, size_t cursor_index, size_t line_len) {
     char under_cursor = (cursor_index < line_len) ? line_buffer[cursor_index] : ' ';
     drawCharAt(under_cursor, terminal_color, cursor_col, cursor_row);
@@ -778,6 +817,7 @@ void kernel_main(uint32_t magic, uint32_t mb2_addr) {
     disableCursor();
     clearScreen();
     fs_init();
+    load_system_config();
 
     
     uint32_t nic_io_base = pci_find_rtl8139();
