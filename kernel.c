@@ -489,26 +489,43 @@ void cmd_rmfile(const char* name) {
 }
 
 void cmd_cd(const char* name) {
-    if (*name == '\0') { print("E: EXPECTED COMMAND (SUDO CP <DESTINATION>\n"); return; }
-    if (str_eq(name, "/")) { current_dir = 0; return; }
-    if (str_eq(name, "..")) { current_dir = fs[current_dir].parent; return; }
+    while (*name == ' ' || *name == '"') name++;
+    if (*name == '\0') {
+        print("E: EXPECTED COMMAND (CD <DESTINATION>)\n");
+        return;
+    }
+
+    char clean[MAX_NAME * 2];
+    size_t len = 0;
+    while (name[len] != '\0' && len < sizeof(clean) - 1) {
+        clean[len] = name[len];
+        len++;
+    }
+    while (len > 0 && (clean[len - 1] == ' ' || clean[len - 1] == '"')) {
+        len--;
+    }
+    clean[len] = '\0';
+
+    if (clean[0] == '\0') return;
+    if (str_eq(clean, "/")) { current_dir = 0; return; }
+    if (str_eq(clean, "..")) { current_dir = fs[current_dir].parent; return; }
 
     int target_dir = current_dir;
     size_t i = 0;
-    if (name[0] == '/') {
-        target_dir = 0; //START FROM ROOT
+    if (clean[0] == '/') {
+        target_dir = 0;
         i = 1;
     }
 
     char part[MAX_NAME];
-    while (name[i] != '\0') {
+    while (clean[i] != '\0') {
         size_t j = 0;
-        while (name[i] != '\0' && name[i] != '/' && j < MAX_NAME - 1) {
-            if (name[i] != '"') part[j++] = name[i];
+        while (clean[i] != '\0' && clean[i] != '/' && j < MAX_NAME - 1) {
+            if (clean[i] != '"') part[j++] = clean[i];
             i++;
         }
         part[j] = '\0';
-        if (name[i] == '/') i++;
+        if (clean[i] == '/') i++;
 
         if (part[0] == '\0') continue;
         if (str_eq(part, "..")) {
@@ -524,6 +541,7 @@ void cmd_cd(const char* name) {
     }
     current_dir = target_dir;
 }
+
 
 
 void cmd_ls(void) {
@@ -692,7 +710,7 @@ void execute_command(const char* input) {
     else if (str_eq(input, "file"))      { cmd_file(""); }
     else if (starts_with(input, "rmfile ")) { cmd_rmfile(input + 7); }
     else if (str_eq(input, "rmfile"))    { cmd_rmfile(""); }
-    else if (starts_with(input, "cd "))  { cmd_cd(input + 5); }
+    else if (starts_with(input, "cd "))  { cmd_cd(input + 3); }
     else if (str_eq(input, "cd"))      { cmd_cd(""); }
     else if (str_eq(input, "ls"))       { cmd_ls(); }
     else if (starts_with(input, "ping ")) { cmd_ping(input + 5); }
