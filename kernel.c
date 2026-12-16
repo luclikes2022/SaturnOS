@@ -5,11 +5,13 @@
 #include "net.h"
 #include "font32.h"
 #include "ata.h"
+#include "disk.h"
+
 #define FONT_W 16
 #define FONT_H 32
 
 #define CFG_MAGIC 0x53415455  /* Must match CFG_MAGIC in saturninstall.c */
-#define CFG_LBA   39999
+#define CFG_LBA   150000
 
 struct system_config {
     uint32_t magic;
@@ -31,7 +33,7 @@ static void cfg_copy(char* dst, const char* src, size_t max_len) {
 }
 
 static void load_system_config(void) {
-    ata_read_sector(CFG_LBA, (uint8_t*)&sys_cfg);
+    disk_read_sector(CFG_LBA, (uint8_t*)&sys_cfg);
     if (sys_cfg.magic != CFG_MAGIC || sys_cfg.username[0] == '\0') {
         cfg_copy(sys_cfg.username, "root", 32);
         cfg_copy(sys_cfg.hostname, "host", 32);
@@ -809,33 +811,65 @@ void redraw_line(size_t start_row, size_t start_col, const char* buf, size_t len
 
 
 //KERNAL ENTRY POINT
+#include "disk.h"
+
+// Ensure load_system_config() uses disk_read_sector() instead of ata_read_sector()
+// void load_system_config(void) {
+//     uint8_t buf[512];
+//     if (!disk_read_sector(CFG_LBA, buf)) {
+//         return;
+//     }
+
+//     struct system_config* cfg = (struct system_config*)buf;
+//     if (cfg->magic == CFG_MAGIC) {
+//         for (int i = 0; i < 32; i++) {
+//             current_user[i] = cfg->username[i];
+//             current_host[i] = cfg->hostname[i];
+//             sudo_password[i] = cfg->password[i];
+//         }
+//         current_user[31] = '\0';
+//         current_host[31] = '\0';
+//         sudo_password[31] = '\0';
+//     }
+// }
+
 void kernel_main(uint32_t magic, uint32_t mb2_addr) {
+    // 1. Initialize graphics framebuffer first so boot logs are visible
     if (magic == MULTIBOOT2_BOOTLOADER_MAGIC) {
         init_mb2_fb(mb2_addr);
     }
 
     disableCursor();
     clearScreen();
+
+    // 2. Initialize AHCI SATA controller and load saved user/hostname/password config
+    disk_init();
+    if (disk_is_ahci()) {
+        print_color("AHCI SATA Controller Initialized!\n", COLOR_MISC);
+    } else {
+        print_color("W: No AHCI SATA drive detected.\n", COLOR_RED);
+    }
+
     fs_init();
     load_system_config();
 
-    
+    // 3. Initialize RTL8139 NIC and test network connectivity
     uint32_t nic_io_base = pci_find_rtl8139();
     if (nic_io_base != 0) {
         rtl8139_init(nic_io_base);
         print_color("RTL8139 Initialized!\n", COLOR_MISC);
 
-        uint8_t gw[4] = {8, 8, 8, 8,};
+        uint8_t gw[4] = {8, 8, 8, 8};
         if (net_ping(gw)) {
             print_color("PING TEST: 8.8.8.8 (google.com): SUCCESS\n", COLOR_MISC);
         } else {
-            print_color("PING TEST: 8.8.8.8 (google.com) : TIMEOUT\n", COLOR_RED);
+            print_color("PING TEST: 8.8.8.8 (google.com): TIMEOUT\n", COLOR_RED);
         }
     } else {
         print_color("E: NO RTL8139 NIC FOUND.\n", COLOR_RED);
     }
 
-
+    // 4. Start interactive shell loop
     print("Saturn OS FONT DONE\n");
     print("Commands: Sudo, Pkg, Mkdir, Rmdir, File, Rmfile, cd, ls, Cp\n\n");
     print_prompt();

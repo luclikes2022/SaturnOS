@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "ata.h"
+#include "disk.h"
 
 //IO PORTS
 
@@ -289,7 +290,7 @@ static void parse_mb2(uint32_t addr) {
 }
 
 #define CFG_MAGIC 0x53415455  /* "SAT1" */
-#define CFG_LBA   39999
+#define CFG_LBA   150000
 
 struct system_config {
     uint32_t magic;
@@ -334,6 +335,7 @@ static void delay_seconds(uint32_t secs) {
 }
 
 void saturninstall_main(uint32_t magic, uint32_t addr) {
+    disk_init();
     (void)magic;
     parse_mb2(addr);
     clear_screen(0x0D1117);
@@ -352,12 +354,12 @@ void saturninstall_main(uint32_t magic, uint32_t addr) {
     print_uint(payload_size / (1024 * 1024));
     print(" MB)\n\n");
 
-    /* STEP 2: Probe Real Hardware Drive via ATA IDENTIFY */
+    /* STEP 2: Probe Real Hardware Drive via AHCI IDENTIFY */
     print_color("[2/4] Probing Storage Controllers...\n", 0x7EE787);
     char model[41];
     uint32_t disk_sectors = 0;
-    if (!ata_identify(model, &disk_sectors) || disk_sectors == 0) {
-        print_color("      [FAILED] No ATA/IDE SSD detected on primary bus!\n", 0xF85149);
+    if (!disk_identify(model, &disk_sectors) || disk_sectors == 0) {
+        print_color("      [FAILED] No AHCI SATA SSD detected!\n", 0xF85149);
         while (1) asm volatile ("hlt");
     }
 
@@ -400,7 +402,7 @@ void saturninstall_main(uint32_t magic, uint32_t addr) {
     str_copy_safe(cfg.password, input_buf, 32);
     print("\n");
 
-        /* STEP 4: Final Confirmation & Arch-Style Countdown */
+    /* STEP 4: Final Confirmation & Arch-Style Countdown */
     print_color("[4/4] Ready to Install\n", 0x7EE787);
     print("      Target : /dev/sda (");
     print(model);
@@ -419,7 +421,8 @@ void saturninstall_main(uint32_t magic, uint32_t addr) {
         print_color("\n[ABORTED] Installation cancelled.\n", 0xF85149);
         while (1) asm volatile ("hlt");
     }
-    //5...4...3...2...1...
+
+    // 5...4...3...2...1...
     print_color("\n:: Starting installation in ", 0xD29922);
     for (int c = 5; c >= 1; c--) {
         delay_seconds(2);
@@ -430,14 +433,13 @@ void saturninstall_main(uint32_t magic, uint32_t addr) {
         print(".");
         delay_seconds(1);
         print(".");
-        
     }
     print("\n\n");
 
     // SHOWING CODE AFTER INSTALL
     uint32_t total_sectors = payload_size / 512;
     for (uint32_t lba = 0; lba < total_sectors; lba++) {
-        ata_write_sector(lba, payload_addr + (lba * 512));
+        disk_write_sector(lba, (const uint8_t*)(payload_addr + (lba * 512)));
 
         if (lba == 0) {
             print_color("[  OK  ] ", 0x7EE787);
@@ -457,13 +459,13 @@ void saturninstall_main(uint32_t magic, uint32_t addr) {
         }
     }
 
-// USER AND HOSTMANE WRITING
+    // USER AND HOSTNAME WRITING
     uint8_t cfg_sector[512] = {0};
     uint8_t* cfg_bytes = (uint8_t*)&cfg;
     for (size_t i = 0; i < sizeof(cfg); i++) {
         cfg_sector[i] = cfg_bytes[i];
     }
-    ata_write_sector(CFG_LBA, cfg_sector);
+    disk_write_sector(CFG_LBA, cfg_sector);
 
     print_color("[  OK  ] ", 0x7EE787);
     print("Wrote Hostname and Username to kernal (");
@@ -472,19 +474,15 @@ void saturninstall_main(uint32_t magic, uint32_t addr) {
     print(cfg.hostname);
     print(")\n\n");
 
-
     print("Please remove the installation medium and press Enter to restart...");
 
     while (get_key() != '\n') {
-        //WAIT FOR ENTER KEY
+        // WAIT FOR ENTER KEY
     }
 
     print("\nRebooting...\n");
     delay_seconds(1);
     reboot();
 
-
     while (1) asm volatile ("hlt");
 }
-
-
