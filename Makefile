@@ -13,15 +13,16 @@ DISK_IMG = $(BUILD_DIR)/disk.img
 SSD_IMG = $(BUILD_DIR)/ssd.img
 
 # Main OS objects
-OBJS = $(BUILD_DIR)/boot.o $(BUILD_DIR)/kernel.o $(BUILD_DIR)/pci.o $(BUILD_DIR)/rtl8139.o $(BUILD_DIR)/net.o $(BUILD_DIR)/ahci.o $(BUILD_DIR)/disk.o
+OBJS = $(BUILD_DIR)/boot.o $(BUILD_DIR)/kernel.o $(BUILD_DIR)/pci.o $(BUILD_DIR)/rtl8139.o $(BUILD_DIR)/net.o $(BUILD_DIR)/ahci.o $(BUILD_DIR)/disk.o $(BUILD_DIR)/xhci.o $(BUILD_DIR)/usb_hid.o
 
 # SaturnInstall standalone installer objects
 INSTALLER_OBJS = $(BUILD_DIR)/saturnboot.o $(BUILD_DIR)/saturninstall.o $(BUILD_DIR)/ahci.o $(BUILD_DIR)/disk.o
 
-QEMU = qemu-system-x86_64
+QEMU = qemu-system-x86_64 -enable-kvm
 OVMF_BIOS = -bios /usr/share/ovmf/OVMF.fd
 QEMU_NET = -netdev user,id=net0 -device rtl8139,netdev=net0
 QEMU_AHCI = -device ich9-ahci,id=ahci -drive id=disk,file=$(SSD_IMG),if=none,format=raw -device ide-hd,drive=disk,bus=ahci.0
+QEMU_USB = -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0
 
 .PHONY: all run run-only run-ssd clean
 
@@ -78,14 +79,14 @@ $(SSD_IMG):
 
 # Boot Live ISO with UEFI + AHCI virtual SSD attached
 run: $(ISO_FILE) $(SSD_IMG)
-	$(QEMU) $(OVMF_BIOS) -boot d -cdrom $(ISO_FILE) $(QEMU_AHCI) $(QEMU_NET) -m 512M
+	$(QEMU) $(OVMF_BIOS) -boot d -cdrom $(ISO_FILE) $(QEMU_AHCI) $(QEMU_NET) $(QEMU_USB) -m 512M
 
 run-only: $(SSD_IMG)
-	$(QEMU) $(OVMF_BIOS) -boot d -cdrom $(ISO_FILE) $(QEMU_AHCI) $(QEMU_NET) -m 512M
+	$(QEMU) $(OVMF_BIOS) -boot d -cdrom $(ISO_FILE) $(QEMU_AHCI) $(QEMU_NET) $(QEMU_USB) -m 512M
 
 # Boot directly from installed UEFI + AHCI SSD
 run-ssd: $(SSD_IMG)
-	$(QEMU) $(OVMF_BIOS) $(QEMU_AHCI) $(QEMU_NET) -m 512M
+	$(QEMU) $(OVMF_BIOS) $(QEMU_AHCI) $(QEMU_NET) $(QEMU_USB) -m 512M
 
 clean:
 	rm -rf $(BUILD_DIR)
