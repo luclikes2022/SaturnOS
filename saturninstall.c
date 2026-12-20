@@ -1,7 +1,8 @@
 #include <stdint.h>
 #include <stddef.h>
-#include "ata.h"
 #include "disk.h"
+#include "xhci.h"
+#include "usb_hid.h"
 
 //IO PORTS
 
@@ -16,12 +17,15 @@ static inline void outb(uint16_t port, uint8_t val) {
 }
 
 static void reboot(void) {
-    /* 1. Flush PS/2 keyboard buffer and pulse CPU reset line (0xFE) */
-    uint8_t good = 0x02;
-    while (good & 0x02) {
-        good = inb(0x64);
+    /* 1. Flush PS/2 keyboard buffer if controller exists (skip if 0xFF) */
+    int timeout = 100000;
+    uint8_t good = inb(0x64);
+    if (good != 0xFF) {
+        while ((good & 0x02) && --timeout > 0) {
+            good = inb(0x64);
+        }
+        outb(0x64, 0xFE);
     }
-    outb(0x64, 0xFE);
 
     /* 2. Fallback: load a null IDT and trigger an interrupt to force CPU reset */
     struct {
@@ -227,6 +231,7 @@ static void print(const char* str) {
     print_color(str, 0xE6EDF3);
 }
 /* --- PS/2 Scancode Set 1 Lookup --- */
+
 static const char kbd_us[128] = {
     0,  27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b',
     '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n',
@@ -237,9 +242,15 @@ static const char kbd_us[128] = {
 
 static char get_key(void) {
     while (1) {
+        /* 1. Check USB HID keyboard first (QEMU usb-kbd & MacBook Pro A1502) */
+        uint8_t usb_key = usb_hid_get_key();
+        if (usb_key != 0) {
+            return (char)usb_key;
+        }
+
+        /* 2. Fallback to PS/2 if controller exists (ignore mouse bytes 0x20) */
         uint8_t status = inb(0x64);
-        if (status == 0xFF) return 0; /* No PS/2 controller */
-        if (status & 0x01) {
+        if (status != 0xFF && (status & 0x01) && !(status & 0x20)) {
             uint8_t scancode = inb(0x60);
             if (!(scancode & 0x80) && scancode < 128) {
                 char c = kbd_us[scancode];
@@ -326,26 +337,42 @@ static void str_copy_safe(char* dst, const char* src, size_t max) {
     dst[i] = '\0';
 }
 
-static void delay_seconds(uint32_t secs) {
-    for (uint32_t s = 0; s < secs; s++) {
-        for (volatile uint32_t i = 0; i < 65000000; i++) {
-            asm volatile ("nop");
+static void delay_ms(uint32_t ms) {
+    for (uint32_t m = 0; m < ms; m++) {
+        /* Program PIT Channel 0 in mode 0 (one-shot) for 1193 ticks (~1 ms) */
+        outb(0x43, 0x30);
+        outb(0x40, 1193 & 0xFF);
+        outb(0x40, (1193 >> 8) & 0xFF);
+
+        while (1) {
+            /* Latch status byte for Channel 0 (bit 7 = OUT pin state) */
+            outb(0x43, 0xE2);
+            if (inb(0x40) & 0x80) break;
         }
     }
 }
 
+static void delay_seconds(uint32_t secs) {
+    delay_ms(secs * 1000);
+}
+
+
+
 void saturninstall_main(uint32_t magic, uint32_t addr) {
     disk_init();
+    if (xhci_init()) {
+        usb_hid_init();
+    }
     (void)magic;
     parse_mb2(addr);
     clear_screen(0x0D1117);
 
     print_color("====================================================\n", 0x58A6FF);
-    print_color("         SATURN-INSTALL  ::  Guided OS Setup        \n", 0x58A6FF);
+    print_color("         SaturnOS Install  --  Install SaturnOS        \n", 0x58A6FF);
     print_color("====================================================\n\n", 0x58A6FF);
 
     /* STEP 1: Verify RAM Payload */
-    print_color("[1/4] Verifying Installation Media...\n", 0x7EE787);
+    print_color("[1/4] Load Installation Media Into RAM...\n", 0x7EE787);
     if (!payload_addr || payload_size == 0) {
         print_color("      [FAILED] disk.img payload missing from RAM!\n", 0xF85149);
         while (1) asm volatile ("hlt");
@@ -355,26 +382,26 @@ void saturninstall_main(uint32_t magic, uint32_t addr) {
     print(" MB)\n\n");
 
     /* STEP 2: Probe Real Hardware Drive via AHCI IDENTIFY */
-    print_color("[2/4] Probing Storage Controllers...\n", 0x7EE787);
+    print_color("[2/4] Find Availible Drives...\n", 0x7EE787);
     char model[41];
     uint32_t disk_sectors = 0;
     if (!disk_identify(model, &disk_sectors) || disk_sectors == 0) {
-        print_color("      [FAILED] No AHCI SATA SSD detected!\n", 0xF85149);
+        print_color("      [ERROR] NO DRIVES FOUND\n", 0xF85149);
         while (1) asm volatile ("hlt");
     }
 
     uint32_t disk_mb = disk_sectors / 2048;
-    print("      [1] /dev/sda : ");
+    print("      [1] :");
     print_color(model, 0x58A6FF);
     print(" (");
     print_uint(disk_mb);
     print(" MB)\n");
 
     char drive_choice[8];
-    print("      Select drive number to install: ");
+    print("      DRIVE NUMBER TO INSTALL: ");
     read_line(drive_choice, sizeof(drive_choice));
     if (drive_choice[0] != '\0' && drive_choice[0] != '1') {
-        print_color("      [ABORTED] Invalid drive selection.\n", 0xF85149);
+        print_color("      [ERROR] INVALID DRIVE SELECTED\n", 0xF85149);
         while (1) asm volatile ("hlt");
     }
     print("\n");
@@ -383,55 +410,56 @@ void saturninstall_main(uint32_t magic, uint32_t addr) {
     struct system_config cfg;
     cfg.magic = CFG_MAGIC;
 
-    print_color("[3/4] System Identity Configuration\n", 0x7EE787);
+    print_color("[3/4] Identify Username, Hostname, and Password\n", 0x7EE787);
     char input_buf[32];
 
-    print("      Enter username (default: user): ");
+    print("      USERNAME: ");
     read_line(input_buf, sizeof(input_buf));
-    if (input_buf[0] == '\0') str_copy_safe(cfg.username, "user", 32);
+    if (input_buf[0] == '\0') str_copy_safe(cfg.username, "??", 32);
     else str_copy_safe(cfg.username, input_buf, 32);
 
-    print("      Enter hostname (default: saturn): ");
+    print("      HOSTNAME: ");
     read_line(input_buf, sizeof(input_buf));
-    if (input_buf[0] == '\0') str_copy_safe(cfg.hostname, "saturn", 32);
+    if (input_buf[0] == '\0') str_copy_safe(cfg.hostname, "??", 32);
     else str_copy_safe(cfg.hostname, input_buf, 32);
     print("\n");
 
-    print("      Enter sudo password (default: none): ");
+    print("      SUDO PASSWORD: ");
     read_line(input_buf, sizeof(input_buf));
     str_copy_safe(cfg.password, input_buf, 32);
     print("\n");
 
     /* STEP 4: Final Confirmation & Arch-Style Countdown */
-    print_color("[4/4] Ready to Install\n", 0x7EE787);
-    print("      Target : /dev/sda (");
+    print_color("[4/4] Confirm Changes\n", 0x7EE787);
+    print("      TARGET DRIVE: /dev/sda (");
     print(model);
-    print(")\n      Identity: ");
+    print(")\n      SYSTEM IDENTITY: ");
     print(cfg.username);
     print("@");
     print(cfg.hostname);
     print("\n");
-    print_color("      WARNING: All data on /dev/sda will be erased!\n", 0xD29922);
+    print_color("      WARN: ALL DATA ON THIS DRIVE WILL BE ERASED\n", 0xD29922);
 
-    char confirm[8];
-    print("      Type 'yes' to begin: ");
+        char confirm[8];
+    print("      TYPE 'Y' TO BEGIN INSTALLATION: ");
     read_line(confirm, sizeof(confirm));
 
-    if (confirm[0] != 'y' || confirm[1] != 'e' || confirm[2] != 's' || confirm[3] != '\0') {
-        print_color("\n[ABORTED] Installation cancelled.\n", 0xF85149);
+    if ((confirm[0] != 'y' && confirm[0] != 'Y') || confirm[1] != '\0') {
+        print_color("\nINSTALLATION ABORTED\n", 0xF85149);
         while (1) asm volatile ("hlt");
     }
 
+
     // 5...4...3...2...1...
-    print_color("\n:: Starting installation in ", 0xD29922);
+    print_color("\n:: INSTALLING IN ", 0xD29922);
     for (int c = 5; c >= 1; c--) {
-        delay_seconds(2);
+        delay_seconds(1);
         print_uint(c);
-        delay_seconds(1);
+        delay_ms(500);
         print(".");
-        delay_seconds(1);
+        delay_ms(500);
         print(".");
-        delay_seconds(1);
+        delay_ms(500);
         print(".");
     }
     print("\n\n");
@@ -486,3 +514,4 @@ void saturninstall_main(uint32_t magic, uint32_t addr) {
 
     while (1) asm volatile ("hlt");
 }
+

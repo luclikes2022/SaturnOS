@@ -1273,7 +1273,19 @@ static void render_window_frame(int reset_term) {
     fill_rect(win_x + win_w - 4, win_y + win_h - 8, 2, 4, 0x888888);
 
     if (term_mode) {
-        draw_text(win_x + 16, win_y, "Terminal", 0xFFFFFF, 0x303030);
+        char title_buf[96];
+const char *u = (sys_cfg.username[0] != '\0') ? sys_cfg.username : "root";
+const char *h = (sys_cfg.hostname[0] != '\0') ? sys_cfg.hostname : "host";
+size_t tp = 0;
+for (size_t i = 0; u[i] && tp < sizeof(title_buf) - 1; i++) title_buf[tp++] = u[i];
+if (tp < sizeof(title_buf) - 1) title_buf[tp++] = '@';
+for (size_t i = 0; h[i] && tp < sizeof(title_buf) - 1; i++) title_buf[tp++] = h[i];
+const char *suffix = " Terminal";
+for (size_t i = 0; suffix[i] && tp < sizeof(title_buf) - 1; i++) title_buf[tp++] = suffix[i];
+title_buf[tp] = '\0';
+
+draw_text(win_x + 16, win_y, title_buf, 0xFFFFFF, 0x303030);
+
         terminal_color = COLOR_DEFAULT;
         if (reset_term) {
             clearScreen();
@@ -1288,13 +1300,13 @@ static void render_window_frame(int reset_term) {
         }
         draw_cursor_char('|');
     } else {
-        draw_text(win_x + 16, win_y, "SaturnOS", 0xFFFFFF, 0x303030);
+        draw_text(win_x + 16, win_y, "Welcome", 0xFFFFFF, 0x303030);
         if (win_w >= 240 && win_h >= 160) {
-            draw_text(win_x + 32, win_y + 64, "Welcome,", 0x9A9996, 0x242424);
+            draw_text(win_x + 32, win_y + 64, "SaturnOS basic display manager. USER: ", 0x9A9996, 0x242424);
             draw_text(win_x + 32, win_y + 96, sys_cfg.username, 0xFFFFFF, 0x242424);
         }
         if (win_w >= 540 && win_h >= 192) {
-            draw_text(win_x + 32, win_y + 128, "Click green dock icon for Terminal", 0x2EC27E, 0x242424);
+            draw_text(win_x + 32, win_y + 128, "Click >_ Icon for a terminal", 0x2EC27E, 0x242424);
         }
     }
 }
