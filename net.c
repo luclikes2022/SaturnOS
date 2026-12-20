@@ -6,6 +6,12 @@ static uint8_t my_ip[4]      = {10, 0, 2, 15};
 static uint8_t gateway_ip[4] = {10, 0, 2, 2};
 static uint8_t dns_ip[4]     = {10, 0, 2, 3};
 
+static void (*net_idle_cb)(void) = 0;
+
+void net_set_idle_callback(void (*cb)(void)) {
+    net_idle_cb = cb;
+}
+
 static uint16_t htons(uint16_t v) {
     return (v << 8) | (v >> 8);
 }
@@ -92,6 +98,7 @@ typedef struct __attribute__((packed)) {
     uint16_t nscount;
     uint16_t arcount;
 } dns_header_t;
+
 static int arp_resolve(uint8_t target_ip[4], uint8_t out_mac[6]) {
     uint8_t frame[sizeof(eth_header_t) + sizeof(arp_packet_t)];
     eth_header_t *eth = (eth_header_t *)frame;
@@ -116,7 +123,10 @@ static int arp_resolve(uint8_t target_ip[4], uint8_t out_mac[6]) {
     rtl8139_send_packet(frame, sizeof(frame));
 
     uint8_t rx[1600];
-    for (uint32_t tries = 0; tries < 5000000; tries++) {
+    for (uint32_t tries = 0; tries < 400000; tries++) {
+        if (net_idle_cb && (tries % 2000) == 0) {
+            net_idle_cb();
+        }
         int len = rtl8139_receive_packet(rx, sizeof(rx));
         if (len >= (int)(sizeof(eth_header_t) + sizeof(arp_packet_t))) {
             eth_header_t *r_eth = (eth_header_t *)rx;
@@ -131,7 +141,6 @@ static int arp_resolve(uint8_t target_ip[4], uint8_t out_mac[6]) {
     }
     return 0;
 }
-
 int net_ping(uint8_t dst_ip[4]) {
     uint8_t next_hop_mac[6];
 
@@ -144,7 +153,7 @@ int net_ping(uint8_t dst_ip[4]) {
         return 0;
     }
 
-    uint8_t payload[16] = "AG199-OS PING!!";
+    uint8_t payload[16] = "SATURN-OS PING!";
     uint16_t icmp_len = sizeof(icmp_header_t) + sizeof(payload);
     uint16_t ip_len   = sizeof(ipv4_header_t) + icmp_len;
     uint8_t frame[sizeof(eth_header_t) + sizeof(ipv4_header_t) + sizeof(icmp_header_t) + sizeof(payload)];
@@ -181,7 +190,10 @@ int net_ping(uint8_t dst_ip[4]) {
     rtl8139_send_packet(frame, sizeof(frame));
 
     uint8_t rx[1600];
-    for (uint32_t tries = 0; tries < 10000000; tries++) {
+    for (uint32_t tries = 0; tries < 500000; tries++) {
+        if (net_idle_cb && (tries % 2000) == 0) {
+            net_idle_cb();
+        }
         int len = rtl8139_receive_packet(rx, sizeof(rx));
         if (len >= (int)(sizeof(eth_header_t) + sizeof(ipv4_header_t) + sizeof(icmp_header_t))) {
             eth_header_t *r_eth = (eth_header_t *)rx;
@@ -198,6 +210,7 @@ int net_ping(uint8_t dst_ip[4]) {
     }
     return 0;
 }
+
 static uint16_t dns_encode_name(const char *domain, uint8_t *buf) {
     uint16_t pos = 0;
     uint16_t len_pos = 0;
@@ -287,7 +300,10 @@ int net_dns_resolve(const char *domain, uint8_t out_ip[4]) {
     uint8_t rx[1600];
     uint16_t hdr_offset = sizeof(eth_header_t) + sizeof(ipv4_header_t) + sizeof(udp_header_t);
 
-    for (uint32_t tries = 0; tries < 10000000; tries++) {
+    for (uint32_t tries = 0; tries < 500000; tries++) {
+        if (net_idle_cb && (tries % 2000) == 0) {
+            net_idle_cb();
+        }
         int len = rtl8139_receive_packet(rx, sizeof(rx));
         if (len >= (int)(hdr_offset + sizeof(dns_header_t))) {
             eth_header_t *r_eth = (eth_header_t *)rx;

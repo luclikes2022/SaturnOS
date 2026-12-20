@@ -268,28 +268,40 @@ void putPixel(uint32_t x, uint32_t y, uint32_t color) {
     back_buf[y * fb_width + x] = color & 0xFFFFFF;
 }
 
-void fb_present_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
-    if (!fb_addr) return;
-    if (x >= fb_width || y >= fb_height) return;
-    if (x + w > fb_width)  w = fb_width - x;
-    if (y + h > fb_height) h = fb_height - y;
+void fb_present_rect(int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (!fb_addr || w <= 0 || h <= 0) return;
+
+    int32_t x1 = (x < 0) ? 0 : x;
+    int32_t y1 = (y < 0) ? 0 : y;
+    int32_t x2 = x + w;
+    int32_t y2 = y + h;
+
+    if (x2 > (int32_t)fb_width)  x2 = (int32_t)fb_width;
+    if (y2 > (int32_t)fb_height) y2 = (int32_t)fb_height;
+
+    if (x1 >= x2 || y1 >= y2) return;
+
+    uint32_t ux = (uint32_t)x1;
+    uint32_t uy = (uint32_t)y1;
+    uint32_t uw = (uint32_t)(x2 - x1);
+    uint32_t uh = (uint32_t)(y2 - y1);
 
     if (fb_bpp == 32) {
-        for (uint32_t row = y; row < y + h; row++) {
-            uint32_t *dst = (uint32_t *)(fb_addr + row * fb_pitch) + x;
-            const uint32_t *src = &back_buf[row * fb_width + x];
-            for (uint32_t col = 0; col < w; col++) {
+        for (uint32_t row = uy; row < uy + uh; row++) {
+            uint32_t *dst = (uint32_t *)(fb_addr + row * fb_pitch) + ux;
+            const uint32_t *src = &back_buf[row * fb_width + ux];
+            for (uint32_t col = 0; col < uw; col++) {
                 dst[col] = src[col];
             }
         }
     } else {
         uint32_t bpp = fb_bpp / 8;
-        for (uint32_t row = y; row < y + h; row++) {
+        for (uint32_t row = uy; row < uy + uh; row++) {
             uint8_t *dst_row = fb_addr + row * fb_pitch;
-            const uint32_t *src = &back_buf[row * fb_width + x];
-            for (uint32_t col = 0; col < w; col++) {
+            const uint32_t *src = &back_buf[row * fb_width + ux];
+            for (uint32_t col = 0; col < uw; col++) {
                 uint32_t c = src[col];
-                uint8_t *p = dst_row + (x + col) * bpp;
+                uint8_t *p = dst_row + (ux + col) * bpp;
                 p[0] = c & 0xFF;
                 p[1] = (c >> 8) & 0xFF;
                 p[2] = (c >> 16) & 0xFF;
@@ -297,6 +309,7 @@ void fb_present_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
         }
     }
 }
+
 
 void fb_present(void) {
     if (!fb_addr) return;
@@ -327,27 +340,23 @@ void fb_present(void) {
 
 
 
-void drawCharAt(char c, uint64_t color, size_t col, size_t row) {
+void drawCharAt(char c, uint64_t color, size_t px, size_t py) {
     uint32_t bg = (uint32_t)(color >> 24) & 0xFFFFFF;
     uint32_t fg = (uint32_t)(color & 0xFFFFFF);
 
-    // PSF2 header is 32 bytes; each 16x32 glyph is 64 bytes (2 bytes per row)
     uint32_t header_size = *(uint32_t*)&font32_psf[8];
     uint32_t bytes_per_glyph = *(uint32_t*)&font32_psf[20];
     const uint8_t* glyph = &font32_psf[header_size + ((uint8_t)c * bytes_per_glyph)];
 
-    uint32_t start_x = col * FONT_W;
-    uint32_t start_y = row * FONT_H;
-
     for (size_t y = 0; y < FONT_H; y++) {
-        // Combine the 2 bytes for this 16-pixel-wide row
         uint16_t row_bits = (glyph[y * 2] << 8) | glyph[y * 2 + 1];
         for (size_t x = 0; x < FONT_W; x++) {
             uint32_t pixel = (row_bits & (0x8000 >> x)) ? fg : bg;
-            putPixel(start_x + x, start_y + y, pixel);
+            putPixel(px + x, py + y, pixel);
         }
     }
 }
+
 
 
 void disableCursor(void) {}
@@ -369,15 +378,21 @@ static uint32_t blend_color(uint32_t bg, uint32_t fg, uint32_t alpha) {
 }
 
 void drawTermCharAt(char c, uint64_t color, size_t col, size_t row) {
+    if (!win_open) return;
+
+    uint32_t sx = win_x + 12 + (col * TERM_W);
+    uint32_t sy = win_y + 36 + (row * TERM_H);
+
+    // Clip to window's inner right and bottom edges when scaling small
+    if (sx + TERM_W > win_x + win_w - 12) return;
+    if (sy + TERM_H > win_y + win_h - 12) return;
+
     uint32_t bg = (uint32_t)(color >> 24) & 0xFFFFFF;
     uint32_t fg = (uint32_t)(color & 0xFFFFFF);
 
     uint32_t header_size = *(uint32_t*)&font32_psf[8];
     uint32_t bytes_per_glyph = *(uint32_t*)&font32_psf[20];
     const uint8_t* glyph = &font32_psf[header_size + ((uint8_t)c * bytes_per_glyph)];
-
-    uint32_t sx = col * TERM_W;
-    uint32_t sy = row * TERM_H;
 
     for (size_t y = 0; y < TERM_H; y++) {
         size_t sy0 = y * 2;
@@ -393,6 +408,7 @@ void drawTermCharAt(char c, uint64_t color, size_t col, size_t row) {
         }
     }
 }
+
 
 
 #define HIST_ROWS 48
@@ -415,33 +431,62 @@ static void term_reset_history(void) {
 static void term_redraw_history(void) {
     uint32_t bg = (uint32_t)(terminal_color >> 24) & 0xFFFFFF;
     uint32_t body_y = win_y + 38;
-    uint32_t body_h = win_h - 40;
+    uint32_t body_h = (win_h > 40) ? (win_h - 40) : 0;
     for (uint32_t y = body_y; y < body_y + body_h; y++) {
         for (uint32_t x = win_x + 2; x < win_x + win_w - 2; x++) {
             putPixel(x, y, bg);
         }
     }
 
-    win_col_start = (win_x + 16) / TERM_W;
-    win_row_start = (win_y + 48) / TERM_H;
-    term_cols = (win_x + win_w - 16) / TERM_W;
-    term_rows = (win_y + win_h - 12) / TERM_H;
+    size_t vis_cols = (win_w > 24) ? ((win_w - 24) / TERM_W) : 1;
+    size_t vis_rows = (win_h > 44) ? ((win_h - 44) / TERM_H) : 1;
 
-    size_t vis_rows = (term_rows > win_row_start) ? (term_rows - win_row_start) : 1;
-    size_t vis_cols = (term_cols > win_col_start) ? (term_cols - win_col_start) : 1;
-    size_t start_r = (hist_r >= vis_rows) ? (hist_r - vis_rows + 1) : 0;
-
-    for (size_t r = start_r; r <= hist_r && r < HIST_ROWS; r++) {
-        size_t scr_r = win_row_start + (r - start_r);
-        for (size_t c = 0; c < vis_cols && c < HIST_COLS; c++) {
-            if (hist_buf[r][c] != ' ') {
-                drawTermCharAt(hist_buf[r][c], hist_col_buf[r][c], win_col_start + c, scr_r);
+    // Count how many visual rows each history line takes at the current window width
+    size_t total_vis_rows = 0;
+    for (size_t r = 0; r <= hist_r && r < HIST_ROWS; r++) {
+        size_t line_len = (r == hist_r) ? hist_c : 0;
+        if (r < hist_r) {
+            for (size_t c = HIST_COLS; c > 0; c--) {
+                if (hist_buf[r][c - 1] != ' ') { line_len = c; break; }
             }
         }
+        size_t wrapped = (line_len == 0) ? 1 : ((line_len + vis_cols - 1) / vis_cols);
+        total_vis_rows += wrapped;
     }
-    cursor_row = win_row_start + (hist_r - start_r);
-    cursor_col = win_col_start + ((hist_c < vis_cols) ? hist_c : (vis_cols - 1));
+
+    size_t skip_rows = (total_vis_rows > vis_rows) ? (total_vis_rows - vis_rows) : 0;
+    size_t cur_vis_row = 0;
+    size_t scr_r = 0;
+
+    for (size_t r = 0; r <= hist_r && r < HIST_ROWS; r++) {
+        size_t line_len = (r == hist_r) ? hist_c : 0;
+        if (r < hist_r) {
+            for (size_t c = HIST_COLS; c > 0; c--) {
+                if (hist_buf[r][c - 1] != ' ') { line_len = c; break; }
+            }
+        }
+        size_t chunks = (line_len == 0) ? 1 : ((line_len + vis_cols - 1) / vis_cols);
+
+        for (size_t ch = 0; ch < chunks; ch++) {
+            if (cur_vis_row >= skip_rows && scr_r < vis_rows) {
+                for (size_t c = 0; c < vis_cols; c++) {
+                    size_t idx = ch * vis_cols + c;
+                    if (idx < line_len && idx < HIST_COLS && hist_buf[r][idx] != ' ') {
+                        drawTermCharAt(hist_buf[r][idx], hist_col_buf[r][idx], c, scr_r);
+                    }
+                }
+                if (r == hist_r && ch == chunks - 1) {
+                    cursor_row = scr_r;
+                    cursor_col = hist_c % vis_cols;
+                }
+                scr_r++;
+            }
+            cur_vis_row++;
+        }
+    }
 }
+
+
 
 void clearScreen(void) {
     term_reset_history();
@@ -467,40 +512,55 @@ void scrollSreen(void) {
 
 void putChar(char character) {
     if (!win_open) return;
-    size_t vis_cols = (term_cols > win_col_start) ? (term_cols - win_col_start) : 1;
+
+    size_t vis_cols = (win_w > 24) ? ((win_w - 24) / TERM_W) : 1;
+    size_t vis_rows = (win_h > 44) ? ((win_h - 44) / TERM_H) : 1;
 
     if (character == '\n') {
         hist_c = 0;
         hist_r++;
-        cursor_col = win_col_start;
-        cursor_row++;
-    } else if (character == '\b') {
-        if (hist_c > 0 && cursor_col > win_col_start) {
+        if (hist_r >= HIST_ROWS) {
+            scrollSreen();
+        } else {
+            term_redraw_history();
+        }
+        return;
+    }
+
+    if (character == '\b') {
+        if (hist_c > 0) {
             hist_c--;
-            hist_buf[hist_r][hist_c] = ' ';
-            cursor_col--;
-            drawTermCharAt(' ', terminal_color, cursor_col, cursor_row);
+            if (hist_r < HIST_ROWS && hist_c < HIST_COLS) {
+                hist_buf[hist_r][hist_c] = ' ';
+            }
+            term_redraw_history();
         }
-    } else {
-        if (hist_r < HIST_ROWS && hist_c < HIST_COLS) {
-            hist_buf[hist_r][hist_c] = character;
-            hist_col_buf[hist_r][hist_c] = terminal_color;
-        }
-        hist_c++;
-        drawTermCharAt(character, terminal_color, cursor_col, cursor_row);
-        cursor_col++;
-        if (cursor_col >= term_cols || hist_c >= vis_cols) {
-            hist_c = 0;
-            hist_r++;
-            cursor_col = win_col_start;
-            cursor_row++;
+        return;
+    }
+
+    if (hist_r < HIST_ROWS && hist_c < HIST_COLS) {
+        hist_buf[hist_r][hist_c] = character;
+        hist_col_buf[hist_r][hist_c] = terminal_color;
+    }
+    hist_c++;
+
+    // Only start a new history row when the physical buffer is completely full
+    if (hist_c >= HIST_COLS) {
+        hist_c = 0;
+        hist_r++;
+        if (hist_r >= HIST_ROWS) {
+            scrollSreen();
+            return;
         }
     }
 
-    if (cursor_row >= term_rows || hist_r >= HIST_ROWS) {
-        scrollSreen();
-    }
+    // Re-render wrapped history & update cursor_col / cursor_row cleanly
+    term_redraw_history();
+    (void)vis_cols;
+    (void)vis_rows;
 }
+
+
 
 void print(const char* str) {
     for (size_t i = 0; str[i] != '\0'; i++) {
@@ -516,7 +576,7 @@ void print_color(const char* str, uint64_t color) {
 }
 
 
-//PS2 KEYBOARD
+//PS2 / USB KEYBOARD
 const char scancodeLower[128] = {
     0,  27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b',
     '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n',
@@ -827,6 +887,13 @@ static void print_u8(uint8_t n) {
     }
 }
 
+static void draw_mouse(void);
+static void mouse_poll(void);
+
+static void net_ui_pump(void) {
+    mouse_poll();
+}
+
 static void print_ip(const uint8_t ip[4]) {
     for (int i = 0; i < 4; i++) {
         print_u8(ip[i]);
@@ -846,6 +913,9 @@ void cmd_ping(const char *arg) {
         print("Finding: ");
         print(arg);
         print("...\n");
+        draw_mouse();
+        fb_present();
+
         if (!net_dns_resolve(arg, target_ip)) {
             print_color("ping: Could not connect to host:", COLOR_RED);
             print_color(arg, COLOR_RED);
@@ -854,21 +924,27 @@ void cmd_ping(const char *arg) {
         }
     }
 
+
     print("Pinging IP: ");
     print_ip(target_ip);
     print("...\n");
+    draw_mouse();
+    fb_present();
 
     for (int i = 0; i < 4; i++) {
         if (net_ping(target_ip)) {
             print("Reply from ");
             print_ip(target_ip);
             print(": bytes=16 TTL=64\n");
+            draw_mouse();
+            fb_present();
         } else {
             print_color("E: Connection timed out\n", COLOR_RED);
             break;
         }
     }
 }
+
 
 // COMMAND_ROUTING
 void execute_command(const char* input) {
@@ -944,23 +1020,25 @@ void draw_cursor_char(char ch) {
 }
 
 void redraw_line(size_t start_row, size_t start_col, const char* buf, size_t len) {
+    size_t vis_cols = (win_w > 24) ? ((win_w - 24) / TERM_W) : 1;
+
     for (size_t i = 0; i < len; i++) {
-        if (start_col + i < term_cols) {
+        if (start_col + i < vis_cols) {
             drawTermCharAt(buf[i], terminal_color, start_col + i, start_row);
         }
     }
-    if (start_col + len < term_cols) {
+    if (start_col + len < vis_cols) {
         drawTermCharAt(' ', terminal_color, start_col + len, start_row);
     }
 }
 
-// PS/2 MOUSE
+
+//PS/2 MOUSE
 
 static int mouse_x = 512;
 static int mouse_y = 384;
-static uint8_t mouse_cycle = 0;
-static int8_t mouse_pkt[3];
 static uint32_t mouse_under[12 * 12];
+static int mouse_drawn = 0;
 
 static const uint8_t cursor_bmp[12][12] = {
     {1,0,0,0,0,0,0,0,0,0,0,0},
@@ -982,55 +1060,14 @@ static uint32_t get_pixel(uint32_t x, uint32_t y) {
     return back_buf[y * fb_width + x];
 }
 
-
-static void mouse_wait(uint8_t type) {
-    int timeout = 100000;
-    if (type == 0) {
-        while (--timeout && !(inb(0x64) & 1));
-    } else {
-        while (--timeout && (inb(0x64) & 2));
-    }
-}
-
-static void mouse_write(uint8_t data) {
-    mouse_wait(1);
-    outb(0x64, 0xD4);
-    mouse_wait(1);
-    outb(0x60, data);
-}
-
 static void mouse_init(void) {
-    int flush = 1000;
-    while ((inb(0x64) & 1) && --flush > 0) {
-        inb(0x60);
-    }
-
-    mouse_wait(1); outb(0x64, 0xAE);
-    mouse_wait(1); outb(0x64, 0xA8);
-
-    mouse_wait(1); outb(0x64, 0x20);
-    mouse_wait(0);
-    uint8_t status = inb(0x60);
-    status &= ~0x02;
-    status &= ~0x20;
-    mouse_wait(1); outb(0x64, 0x60);
-    mouse_wait(1); outb(0x60, status);
-
-    mouse_write(0xFF);
-    mouse_wait(0); inb(0x60);
-    mouse_wait(0); inb(0x60);
-
-    mouse_write(0xF6);
-    mouse_wait(0); inb(0x60);
-
-    mouse_write(0xF4);
-    mouse_wait(0); inb(0x60);
-
     mouse_x = fb_width / 2;
     mouse_y = fb_height / 2;
+    mouse_drawn = 0;
 }
 
 static void draw_mouse(void) {
+    if (mouse_drawn) return;
     for (int y = 0; y < 12; y++) {
         for (int x = 0; x < 12; x++) {
             mouse_under[y * 12 + x] = get_pixel(mouse_x + x, mouse_y + y);
@@ -1038,15 +1075,19 @@ static void draw_mouse(void) {
             if (cursor_bmp[y][x] == 2) putPixel(mouse_x + x, mouse_y + y, 0xFFFFFF);
         }
     }
+    mouse_drawn = 1;
 }
 
 static void erase_mouse(void) {
+    if (!mouse_drawn) return;
     for (int y = 0; y < 12; y++) {
         for (int x = 0; x < 12; x++) {
             putPixel(mouse_x + x, mouse_y + y, mouse_under[y * 12 + x]);
         }
     }
+    mouse_drawn = 0;
 }
+
 
 // SHAPE & TEXT DRAWING
 
@@ -1075,14 +1116,113 @@ void draw_circle(int cx, int cy, int r, uint32_t color) {
     }
 }
 
-void draw_text(uint32_t x, uint32_t y, const char *str, uint32_t fg, uint32_t bg) {
-    uint64_t color = ((uint64_t)(bg & 0xFFFFFF) << 24) | (fg & 0xFFFFFF);
-    size_t col = x / FONT_W;
-    size_t row = y / FONT_H;
-    for (size_t i = 0; str[i] != '\0'; i++) {
-        drawCharAt(str[i], color, col + i, row);
+// 1. Welcome Icon: Orange circle with white inner ring
+void draw_icon_welcome(uint32_t x, uint32_t y, uint32_t size) {
+    int r = (int)(size / 2);
+    int cx = (int)x + r;
+    int cy = (int)y + r;
+
+    draw_circle(cx, cy, r, 0xE95420);          // Ubuntu-style orange outer circle
+    draw_circle(cx, cy, r - 6, 0xFFFFFF);      // White inner ring
+    draw_circle(cx, cy, r - 9, 0xE95420);      // Orange center cutout
+}
+
+// 2. Terminal Icon: Dark tile with crisp ">_" prompt
+// 2. Terminal Icon: Dark tile with crisp ">_" prompt
+void draw_icon_terminal(uint32_t x, uint32_t y, uint32_t size) {
+    fill_rect(x, y, size, size, 0x242424);     // Dark terminal background
+    draw_box(x, y, size, size, 0x555555);      // Subtle border
+
+    uint32_t s  = size / 12;
+    if (s < 2) s = 2;
+    uint32_t px = x + (size / 6);
+    uint32_t py = y + ((size - (7 * s)) / 2);
+
+    // Draw '>' chevron
+    for (uint32_t i = 0; i < 4; i++) {
+        fill_rect(px + i * s, py + i * s, s, s, 0xFFFFFF);
+        fill_rect(px + i * s, py + (6 - i) * s, s, s, 0xFFFFFF);
+    }
+    // Draw '_' underscore cursor
+    fill_rect(px + 5 * s, py + 6 * s, 4 * s, s, 0x4AF626);
+}
+
+
+// 3. Super / Launcher Icon: Golden Saturn with tilted 3D ring
+void draw_icon_saturn(uint32_t x, uint32_t y, uint32_t size) {
+    int r = (int)(size / 2);
+    if (r < 4) return;
+    int cx = (int)x + r;
+    int cy = (int)y + r;
+    int planet_r = (r * 55) / 100;
+    int rx2 = r * r;
+    int ry = (r * 34) / 100;
+    if (ry < 1) ry = 1;
+    int ry2 = ry * ry;
+
+    // Back half of tilted ring (drawn behind planet)
+    for (int dy = -r; dy <= r; dy++) {
+        for (int dx = -r; dx <= r; dx++) {
+            int u = (dx * 7 + dy * 7) / 10;
+            int v = (-dx * 7 + dy * 7) / 10;
+            int dist = (u * u * 100) / rx2 + (v * v * 100) / ry2;
+            if (dist >= 55 && dist <= 100 && v < 0) {
+                putPixel((uint32_t)(cx + dx), (uint32_t)(cy + dy), 0xE5C168);
+            }
+        }
+    }
+
+    // Planet body (#B58731 golden-amber)
+    draw_circle(cx, cy, planet_r, 0xB58731);
+
+    // Front half of tilted ring (drawn over planet)
+    for (int dy = -r; dy <= r; dy++) {
+        for (int dx = -r; dx <= r; dx++) {
+            int u = (dx * 7 + dy * 7) / 10;
+            int v = (-dx * 7 + dy * 7) / 10;
+            int dist = (u * u * 100) / rx2 + (v * v * 100) / ry2;
+            if (dist >= 55 && dist <= 100 && v >= 0) {
+                putPixel((uint32_t)(cx + dx), (uint32_t)(cy + dy), 0xF5D77F);
+            }
+        }
     }
 }
+
+
+
+void draw_text(uint32_t x, uint32_t y, const char *str, uint32_t fg, uint32_t bg) {
+    uint64_t color = ((uint64_t)(bg & 0xFFFFFF) << 24) | (fg & 0xFFFFFF);
+    uint32_t cur_x = x;
+    uint32_t cur_y = y;
+
+    int in_win = win_open &&
+                 x >= win_x && x < (win_x + win_w) &&
+                 y >= win_y && y < (win_y + win_h);
+
+    uint32_t max_right  = in_win ? (win_x + win_w - 6) : fb_width;
+    uint32_t max_bottom = in_win ? (win_y + win_h - 4) : fb_height;
+
+    for (size_t i = 0; str[i] != '\0'; i++) {
+        if (str[i] == '\n') {
+            cur_x = x;
+            cur_y += FONT_H;
+            continue;
+        }
+        if (cur_x > x && (cur_x + FONT_W > max_right)) {
+            cur_x = x;
+            cur_y += FONT_H;
+        }
+        if (cur_y + FONT_H > max_bottom) break;
+
+        drawCharAt(str[i], color, cur_x, cur_y);
+        cur_x += FONT_W;
+    }
+}
+
+
+
+
+
 
 // WINDOW MANAGER & MOUSE CLICKS
 
@@ -1111,11 +1251,12 @@ static void draw_desktop_bg(void) {
         fill_rect(4, term_mode ? 100 : 54, 4, 16, 0xE95420);
     }
 
-    fill_rect(12, 46, 32, 32, 0x3584E4);
-    fill_rect(12, 92, 32, 32, 0x2EC27E);
+    draw_icon_welcome(12, 46, 32);
+    draw_icon_terminal(12, 92, 32);
     fill_rect(12, 138, 32, 32, 0xE66100);
-    fill_rect(12, fb_height - 46, 32, 32, 0x5E5C64);
+    draw_icon_saturn(12, fb_height - 46, 32);
 }
+
 
 static void render_window_frame(int reset_term) {
     win_open = 1;
@@ -1247,14 +1388,15 @@ static void handle_mouse_drag(int x, int y) {
     uint32_t min_y = (old_y < win_y) ? old_y : win_y;
     uint32_t max_x = ((old_x + old_w) > (win_x + win_w)) ? (old_x + old_w) : (win_x + win_w);
     uint32_t max_y = ((old_y + old_h) > (win_y + win_h)) ? (old_y + old_h) : (win_y + win_h);
-    fb_present_rect(min_x, min_y, max_x - min_x, max_y - min_y);
+    fb_present_rect((int32_t)min_x - 4, (int32_t)min_y - 4, (int32_t)(max_x - min_x) + 8, (int32_t)(max_y - min_y) + 8);
+
 }
 
 static void mouse_poll(void) {
     int dx = 0, dy = 0, moved = 0;
     uint8_t btns = prev_btn;
 
-    // 1. Drain all queued USB HID mouse packets
+    // Drain all queued USB HID mouse packets
     int udx = 0, udy = 0;
     uint8_t ubtns = 0;
     while (usb_hid_get_mouse(&udx, &udy, &ubtns)) {
@@ -1262,29 +1404,6 @@ static void mouse_poll(void) {
         dy += udy * 2;
         btns = ubtns;
         moved = 1;
-    }
-
-    // 2. Drain all queued PS/2 mouse packets before redrawing
-    int guard = 64;
-    while (--guard > 0) {
-        uint8_t status = inb(0x64);
-        if (status == 0xFF || !(status & 1)) break;
-        if (!(status & 0x20)) {
-            if (!term_mode) inb(0x60);
-            break;
-        }
-        int8_t data = (int8_t)inb(0x60);
-        if (mouse_cycle == 0 && ((data & 0x08) == 0 || (data & 0xC0) != 0)) {
-            continue;
-        }
-        mouse_pkt[mouse_cycle++] = data;
-        if (mouse_cycle == 3) {
-            mouse_cycle = 0;
-            dx += mouse_pkt[1] * 2;
-            dy -= mouse_pkt[2] * 2;
-            btns = (uint8_t)mouse_pkt[0];
-            moved = 1;
-        }
     }
 
     int left_down     = (btns & 1) != 0;
@@ -1312,12 +1431,45 @@ static void mouse_poll(void) {
             fb_present();
         } else if (left_down && moved && drag_mode != 0) {
             handle_mouse_drag(mouse_x, mouse_y);
+            draw_mouse();
+            fb_present_rect((int32_t)old_mx - 2, (int32_t)old_my - 2, 24, 24);
+            fb_present_rect((int32_t)mouse_x - 2, (int32_t)mouse_y - 2, 24, 24);
         } else {
             draw_mouse();
-            fb_present_rect((uint32_t)old_mx, (uint32_t)old_my, 12, 12);
-            fb_present_rect((uint32_t)mouse_x, (uint32_t)mouse_y, 12, 12);
+            fb_present_rect((int32_t)old_mx - 2, (int32_t)old_my - 2, 24, 24);
+            fb_present_rect((int32_t)mouse_x - 2, (int32_t)mouse_y - 2, 24, 24);
         }
     }
+}
+
+
+static size_t prompt_hist_c = 0;
+
+static void sync_term_input(void) {
+    // Restore hist_c back to the end of the prompt and rewrite term_buf into hist_buf
+    hist_c = prompt_hist_c;
+    for (size_t i = 0; i < term_len && hist_c < HIST_COLS; i++) {
+        hist_buf[hist_r][hist_c] = term_buf[i];
+        hist_col_buf[hist_r][hist_c] = terminal_color;
+        hist_c++;
+    }
+    // Clear any leftover characters after term_len on this history row
+    for (size_t c = hist_c; c < HIST_COLS; c++) {
+        hist_buf[hist_r][c] = ' ';
+    }
+    term_redraw_history();
+
+    // Position the blinking cursor at term_idx (accounting for soft-wrap)
+    size_t vis_cols = (win_w > 24) ? ((win_w - 24) / TERM_W) : 1;
+    size_t vis_rows = (win_h > 44) ? ((win_h - 44) / TERM_H) : 1;
+    size_t total_end_rows = (hist_c == 0) ? 1 : ((hist_c + vis_cols - 1) / vis_cols);
+    size_t cur_offset = prompt_hist_c + term_idx;
+    size_t cur_sub_row = cur_offset / vis_cols;
+    size_t rows_from_bottom = (total_end_rows > 0) ? (total_end_rows - 1 - cur_sub_row) : 0;
+
+    cursor_col = cur_offset % vis_cols;
+    cursor_row = (cursor_row >= rows_from_bottom) ? (cursor_row - rows_from_bottom) : 0;
+    if (cursor_row >= vis_rows) cursor_row = vis_rows - 1;
 }
 
 static void terminal_tick(void) {
@@ -1327,12 +1479,22 @@ static void terminal_tick(void) {
     if (key == 0) return;
 
     erase_mouse();
-    hide_cursor(term_buf, term_idx, term_len);
+
+    // Sync prompt_hist_c if this is the first key after print_prompt()
+    if (term_len == 0 && prompt_hist_c != hist_c) {
+        prompt_hist_c = hist_c;
+    }
 
     if (key == KEY_LEFT) {
-        if (term_idx > 0) { term_idx--; cursor_col--; }
+        if (term_idx > 0) {
+            term_idx--;
+            sync_term_input();
+        }
     } else if (key == KEY_RIGHT) {
-        if (term_idx < term_len) { term_idx++; cursor_col++; }
+        if (term_idx < term_len) {
+            term_idx++;
+            sync_term_input();
+        }
     } else if (key == '\n') {
         putChar('\n');
         term_buf[term_len] = '\0';
@@ -1341,31 +1503,31 @@ static void terminal_tick(void) {
         term_idx = 0;
         print_prompt();
         prompt_col = cursor_col;
+        prompt_hist_c = hist_c;
     } else if (key == '\b') {
-        if (term_idx > 0) {
+        if (term_idx > 0 && term_len > 0) {
             for (size_t i = term_idx - 1; i < term_len - 1; i++) {
                 term_buf[i] = term_buf[i + 1];
             }
             term_len--;
             term_idx--;
-            cursor_col--;
-            redraw_line(cursor_row, prompt_col, term_buf, term_len);
+            sync_term_input();
         }
-    } else if (term_len < sizeof(term_buf) - 1) {
+    } else if (key >= 32 && key < 127 && term_len < sizeof(term_buf) - 1 && (prompt_hist_c + term_len) < HIST_COLS) {
         for (size_t i = term_len; i > term_idx; i--) {
             term_buf[i] = term_buf[i - 1];
         }
         term_buf[term_idx] = (char)key;
         term_len++;
         term_idx++;
-        cursor_col++;
-        redraw_line(cursor_row, prompt_col, term_buf, term_len);
+        sync_term_input();
     }
 
     draw_cursor_char('|');
     draw_mouse();
     fb_present();
 }
+
 
 // KERNEL ENTRY POINT
 
